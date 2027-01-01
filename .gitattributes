@@ -4,3 +4,4 @@ assets/psreadline/** -text
 *.bin binary
 *.ttf binary
 *.png binary
+*.webp binary

@@ -14,6 +14,7 @@ pub mod services;
 pub mod settings;
 pub mod shells;
 pub mod terminal;
+pub mod theater;
 pub mod tray;
 pub mod ui;
 pub mod util;

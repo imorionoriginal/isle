@@ -6,6 +6,8 @@ use crate::core::anim::{Glide, CALM};
 use crate::core::config::{Config, Rule};
 use crate::core::keys::Action;
 use crate::core::layout::*;
+use crate::core::strip::Strip;
+use super::theater::Theater;
 use std::collections::HashMap;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -47,9 +49,15 @@ pub struct Win {
     y: Glide,
     gw: Glide,
     gh: Glide,
-    /// When the last new size was sent.
-    asked: f64,
+    /// Grows to 1 when it has just opened.
+    pop: Glide,
+    /// It was fullscreen by itself when its workspace was left, and will be again.
+    full_rect: Option<Rect>,
     park_after: bool,
+    /// Leaves by itself, not with its workspace.
+    alone: bool,
+    /// When the last position was sent.
+    sent: f64,
     pub parked: bool,
     orig: Rect,
     fights: (u32, f64),
@@ -83,6 +91,12 @@ pub struct Wm {
     pub cfg: Config,
     pub wins: HashMap<isize, Win>,
     pub spaces: Vec<Space>,
+    strip: Strip,
+    theater: Theater,
+    /// Since when nothing moves any more.
+    rest: Option<f64>,
+    /// Windows to look at again, and when.
+    late: Vec<(isize, f64)>,
     pub mons: Vec<Monitor>,
     pub mon: usize,
     pub focused: isize,
@@ -136,7 +150,7 @@ fn round_corners(h: HWND, on: bool) {
 const IGNORED: &[&str] = &[
     "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow", "XamlExplorerHostIslandWindow",
     "ForegroundStaging", "MultitaskingViewFrame", "TaskListThumbnailWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
-    "Shell_InputSwitchTopLevelWindow", "SysShadow", "tooltips_class32", "#32768", "Ghost", "IsleShell", "IsleMain", "IsleAssistant", "OSKMainClass", "MagUIClass",
+    "Shell_InputSwitchTopLevelWindow", "SysShadow", "tooltips_class32", "#32768", "Ghost", "IsleShell", "IsleTheater", "IsleMain", "IsleAssistant", "OSKMainClass", "MagUIClass",
 ];
 
 impl Wm {
@@ -150,6 +164,10 @@ impl Wm {
             hover: 0,
             drag: None,
             sizing: None,
+            strip: Strip::new(SCRATCH + 1),
+            theater: Theater::default(),
+            rest: None,
+            late: vec![],
             bar_visible: cfg.bar.show,
             dock_space: cfg.dock.show && cfg.dock.keep_open,
             changed: true,
@@ -314,8 +332,8 @@ impl Wm {
             let ws = ws.unwrap_or(if startup { self.mons[m].active } else { self.active() });
             let mut win = Win {
                 h, pid, ws, floating, pinned: false, minimized: IsIconic(w).as_bool(), native_full: false,
-                exe, path, class, title, frect: cur, margins: [0; 4], cur, x: Glide::new(cur.x as f32), y: Glide::new(cur.y as f32), gw: Glide::new(cur.w as f32), gh: Glide::new(cur.h as f32), asked: 0.0,
-                park_after: false, parked: false, orig: cur, fights: (0, 0.0), border: u32::MAX,
+                exe, path, class, title, frect: cur, margins: [0; 4], cur, x: Glide::new(cur.x as f32), y: Glide::new(cur.y as f32), gw: Glide::new(cur.w as f32), gh: Glide::new(cur.h as f32), pop: Glide::new(1.0), full_rect: None,
+                park_after: false, alone: false, sent: 0.0, parked: false, orig: cur, fights: (0, 0.0), border: u32::MAX,
             };
             win.measure();
             win.cur = win.visual(cur);
@@ -365,6 +383,7 @@ impl Wm {
 
     fn forget(&mut self, h: isize, now: f64) {
         let Some(w) = self.wins.remove(&h) else { return };
+        self.theater.drop(h);
         log(format!("- {:x} {}", h, w.exe));
         let sp = &mut self.spaces[w.ws];
         sp.tree.remove(h);
@@ -397,12 +416,43 @@ impl Wm {
         for h in list.into_iter().rev() {
             self.try_manage(h, true);
         }
+        self.remember();
         self.arrange(now);
         let f = unsafe { GetForegroundWindow() }.0 as isize;
         if self.wins.contains_key(&f) {
             self.set_focused(f);
         } else {
             self.focus_space(now);
+        }
+    }
+
+    /// After a restart everybody goes back to the workspace they were on.
+    fn remember(&mut self) {
+        let file = guard::state_file().with_file_name("spaces.json");
+        let Some((active, list)) = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<(usize, Vec<(isize, u32, usize)>)>(&s).ok()) else { return };
+        let _ = std::fs::remove_file(&file);
+        for (h, pid, ws) in list {
+            // The handle may belong to another window by now.
+            if ws <= SCRATCH && self.wins.get(&h).is_some_and(|w| w.pid == pid && w.ws != ws) {
+                let Some(w) = self.wins.get_mut(&h) else { continue };
+                let old = std::mem::replace(&mut w.ws, ws);
+                let tiled = !w.floating && !w.minimized;
+                self.spaces[old].tree.remove(h);
+                if tiled {
+                    self.tile(h, None);
+                }
+            }
+        }
+        if active < SCRATCH && self.mons.len() == 1 {
+            self.mons[0].active = active;
+            self.spaces[active].mon = 0;
+            self.changed = true;
+        }
+    }
+    fn write_down(&self) {
+        let list: Vec<(isize, u32, usize)> = self.wins.values().map(|w| (w.h, w.pid, w.ws)).collect();
+        if let Ok(s) = serde_json::to_string(&(self.active_plain(), list)) {
+            let _ = std::fs::write(guard::state_file().with_file_name("spaces.json"), s);
         }
     }
 
@@ -481,33 +531,83 @@ impl Wm {
     }
 
     /// Advances animations. True while something still moves.
+    ///
+    /// The glides only say where a window seems to be; the theater shows that. The real
+    /// window is sent to its final place once, and nobody waits for it to follow.
     pub fn tick(&mut self, now: f64) -> bool {
-        let mut busy = false;
+        let sliding = self.strip.moving(now);
+        if !sliding {
+            let seen = self.active_plain();
+            self.strip.clear(seen);
+        }
+        let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.late).into_iter().partition(|l| now_ms() >= l.1);
+        self.late = wait;
+        due.into_iter().for_each(|l| self.moved(l.0, now));
+
+        let moving = sliding || self.wins.values().any(|w| !w.parked && !w.minimized && !w.native_full && !w.settled(now));
+        if moving && self.theater.ready() && self.cfg.look.animations {
+            let Wm { theater, wins, .. } = self;
+            match theater.open(|h| wins.contains_key(&h)) {
+                Ok(()) => {
+                    self.cast(now, sliding);
+                    self.theater.reveal();
+                }
+                Err(e) => self.theater.fail(&e),
+            }
+        }
+        let on = self.theater.on();
         let park = self.park_y();
+        let visible: Vec<bool> = (0..=SCRATCH).map(|ws| self.visible(ws)).collect();
+        let mut waiting = false;
         for w in self.wins.values_mut() {
             if w.minimized || w.native_full {
                 continue;
             }
-            let done = w.settled(now);
-            let r = w.at(now);
-            // A new size is sent when the app has taken the last one: fast apps follow
-            // every frame, slow ones take fewer steps instead of falling behind.
-            let resize = (r.w, r.h) != (w.cur.w, w.cur.h);
-            if r != w.cur && (!resize || done || w.caught_up(now)) {
-                if resize {
-                    w.asked = now;
-                }
-                w.put(r);
+            if w.park_after && !(on && if w.alone { !w.x.done(now) } else { sliding }) {
+                w.leave();
             }
-            if done && w.park_after {
-                w.park_after = false;
+            if !visible[w.ws] && !w.park_after {
+                // Whatever happened before: a workspace that is not shown shows nothing.
                 w.parked = true;
-                w.y.set(park as f32);
-                let r = Rect::new(w.cur.x, park, w.cur.w, w.cur.h);
-                w.place(r);
             }
-            busy |= !done;
+            let want = if w.parked {
+                Rect::new(w.cur.x, park, w.cur.w, w.cur.h)
+            } else if w.park_after {
+                continue;
+            } else {
+                w.place()
+            };
+            // The next place is sent when the last one was taken, so a slow program never
+            // works through a queue of old ones.
+            let there = w.arrived();
+            if want != w.cur && (there || now_ms() - w.sent > 120.0) {
+                w.put(want);
+                waiting = true;
+            } else {
+                waiting |= want != w.cur || on && !there;
+            }
+            if !moving && w.full_rect.is_some() && !w.parked {
+                w.native_full = true;
+                w.full_rect = None;
+            }
         }
+        if on {
+            self.cast(now, sliding);
+            self.theater.beat();
+            if moving {
+                self.rest = None;
+            } else {
+                let since = *self.rest.get_or_insert(now_ms());
+                if !waiting || now_ms() - since > 600.0 {
+                    self.theater.close();
+                    self.rest = None;
+                    // Look once more whether everybody stayed where they belong.
+                    let at = now_ms() + 250.0;
+                    self.late = self.wins.keys().map(|h| (*h, at)).collect();
+                }
+            }
+        }
+        let busy = self.theater.on() || waiting && !on || moving;
         if let Some(t) = self.save_at {
             if now >= t {
                 self.save_at = None;
@@ -516,8 +616,33 @@ impl Wm {
         }
         busy
     }
+    /// Tells the theater where every window seems to be.
+    fn cast(&mut self, now: f64, sliding: bool) {
+        for w in self.wins.values().filter(|w| !w.minimized) {
+            if !self.theater.knows(w.h) {
+                self.theater.top(w.h);
+            }
+            if w.parked {
+                self.theater.show(w.h, w.cur, 0.0);
+                continue;
+            }
+            if w.native_full {
+                self.theater.show(w.h, w.cur, 1.0);
+                continue;
+            }
+            let mut r = w.at(now);
+            if sliding && !w.alone && !w.pinned && self.strip.on(w.ws) {
+                r.x += self.strip.offset(w.ws, now).round() as i32;
+            }
+            self.theater.show(w.h, r, 0.25 + 0.75 * w.pop.get(now));
+        }
+    }
+    fn raise(&mut self, h: isize) {
+        raise(h);
+        self.theater.top(h);
+    }
     pub fn deadline(&self) -> Option<f64> {
-        self.save_at
+        self.late.iter().map(|l| l.1).chain(self.save_at).reduce(f64::min)
     }
     fn save_soon(&mut self) {
         self.save_at.get_or_insert(now_ms() + 300.0);
@@ -533,6 +658,7 @@ impl Wm {
         }
     }
     pub fn release_all(&mut self) {
+        self.write_down();
         for w in self.wins.values().filter(|w| w.pinned) {
             unsafe {
                 let _ = SetWindowPos(hw(w.h), Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -635,18 +761,29 @@ impl Wm {
         }
         let m = self.mon;
         if self.mons[m].scratch {
-            self.hide_space(SCRATCH, 0, now);
+            self.hide_space(SCRATCH);
             self.mons[m].scratch = false;
         }
         let old = self.mons[m].active;
-        let dir = if ws > old { 1 } else { -1 };
         self.mons[m].active = ws;
         self.spaces[ws].mon = m;
         for w in self.wins.values_mut().filter(|w| w.pinned && w.ws == old) {
             w.ws = ws;
         }
-        self.hide_space(old, -dir, now);
-        self.show_space(ws, dir, now);
+        if self.slides() {
+            let width = self.mons[m].rect.w as f32;
+            for gone in self.strip.go(old, ws, width, self.tempo(SLIDE_MS), now) {
+                self.wins.values_mut().filter(|w| w.ws == gone && !w.minimized).for_each(|w| w.leave());
+            }
+            // Its layout may still be settling; that goes on while it slides away.
+            for w in self.wins.values_mut().filter(|w| w.ws == old && !w.minimized) {
+                w.keep_full();
+                w.park_after = true;
+            }
+        } else {
+            self.hide_space(old);
+        }
+        self.show_space(ws, now);
         self.focus_space(now);
         self.changed = true;
     }
@@ -655,50 +792,25 @@ impl Wm {
         self.mons.len() == 1 && self.cfg.look.animations
     }
 
-    fn hide_space(&mut self, ws: usize, dir: i32, now: f64) {
-        let width = self.mons[self.mon].rect.w;
-        let slide = self.slides() && dir != 0;
-        let ms = self.tempo(SLIDE_MS);
-        let park = self.park_y();
-        for w in self.wins.values_mut().filter(|w| w.ws == ws && !w.minimized) {
-            if slide && !w.native_full {
-                w.x.go((w.x.target() as i32 + dir * width) as f32, ms, now);
-                w.park_after = true;
-            } else {
-                w.native_full = false;
-                w.park_after = false;
-                w.parked = true;
-                w.y.set(park as f32);
-                let r = Rect::new(w.cur.x, park, w.cur.w, w.cur.h);
-                w.place(r);
-            }
-        }
+    /// The workspace in view, the scratchpad aside.
+    fn active_plain(&self) -> usize {
+        self.mons[self.mon].active
     }
 
-    fn show_space(&mut self, ws: usize, dir: i32, now: f64) {
-        let width = self.mons[self.mon].rect.w;
-        let slide = self.slides() && dir != 0;
-        let ms = self.tempo(SLIDE_MS);
+    fn hide_space(&mut self, ws: usize) {
+        self.wins.values_mut().filter(|w| w.ws == ws && !w.minimized).for_each(|w| w.leave());
+    }
+
+    fn show_space(&mut self, ws: usize, now: f64) {
+        let (ms, smooth) = (self.tempo(MOVE_MS), self.cfg.look.smooth_resize);
         for (h, r) in self.targets(ws) {
-            let Some(w) = self.wins.get_mut(&h) else { continue };
-            w.park_after = false;
-            let was = w.parked;
-            w.parked = false;
-            if slide {
-                // Caught in the middle of leaving: turn around from where it is.
-                let from = if was { r.x + dir * width } else { w.cur.x };
-                w.place(Rect::new(from, r.y, r.w, r.h));
-                w.x.set(from as f32);
-                w.x.go(r.x as f32, ms, now);
-                w.y.set(r.y as f32);
-            } else {
-                w.x.set(r.x as f32);
-                w.y.set(r.y as f32);
-                w.place(r);
+            // From out of sight it is simply there; caught while leaving it turns around.
+            if let Some(w) = self.wins.get_mut(&h) {
+                w.go(r, ms, now, smooth);
             }
         }
         if let Some((h, _)) = self.spaces[ws].full {
-            raise(h);
+            self.raise(h);
         }
     }
 
@@ -706,7 +818,7 @@ impl Wm {
         let m = self.mon;
         if self.mons[m].scratch {
             self.mons[m].scratch = false;
-            self.hide_space(SCRATCH, 0, now);
+            self.hide_space(SCRATCH);
         } else {
             for i in 0..self.mons.len() {
                 self.mons[i].scratch = i == m;
@@ -716,14 +828,12 @@ impl Wm {
             let top = self.mons[m].rect.y;
             for (h, r) in self.targets(SCRATCH) {
                 if let Some(w) = self.wins.get_mut(&h) {
-                    w.parked = false;
-                    w.park_after = false;
-                    w.x.set(r.x as f32);
+                    w.parked = true;
+                    w.go(r, 0.0, now, false);
                     w.y.set((top - r.h) as f32);
-                    w.place(Rect::new(r.x, if ms > 0.0 { top - r.h } else { r.y }, r.w, r.h));
                     w.y.go(r.y as f32, ms, now);
                 }
-                raise(h);
+                self.raise(h);
             }
         }
         self.focus_space(now);
@@ -750,7 +860,6 @@ impl Wm {
         }
         self.spaces[ws].mru.push(h);
         let seen = self.visible(ws);
-        let park = self.park_y();
         let slide = self.slides();
         let width = self.mons[self.mon].rect.w;
         let ms = self.tempo(SLIDE_MS);
@@ -762,15 +871,12 @@ impl Wm {
             }
         } else if !seen && !follow && slide && ws != SCRATCH {
             if let Some(w) = self.wins.get_mut(&h) {
-                w.x.go((w.cur.x + if ws > old { width } else { -width }) as f32, ms, now);
-                w.park_after = true;
+                w.x.go(w.x.get(now) + (if ws > old { width } else { -width }) as f32, ms, now);
+                (w.park_after, w.alone) = (true, true);
             }
         } else if !seen && !follow {
             if let Some(w) = self.wins.get_mut(&h) {
-                w.parked = true;
-                w.y.set(park as f32);
-                let r = Rect::new(w.cur.x, park, w.cur.w, w.cur.h);
-                w.place(r);
+                w.leave();
             }
         }
         if follow && ws != SCRATCH {
@@ -898,7 +1004,7 @@ impl Wm {
             let (cw, ch) = ((a.w as f32 * 0.6) as i32, (a.h as f32 * 0.7) as i32);
             w.frect = Rect::new(a.x + (a.w - cw) / 2, a.y + (a.h - ch) / 2, cw, ch);
             self.spaces[ws].tree.remove(h);
-            raise(h);
+            self.raise(h);
         }
         self.spaces[ws].full = None;
         self.arrange(now);
@@ -912,7 +1018,7 @@ impl Wm {
         round_corners(hw(h), !(on && f == Full::Screen));
         self.arrange(now);
         if on {
-            raise(h);
+            self.raise(h);
         }
         self.changed = true;
     }
@@ -1007,20 +1113,17 @@ impl Wm {
         let ws = self.wins[&h].ws;
         if self.visible(ws) {
             // It appears in its place instead of flying in from the corner.
+            let ms = self.tempo(300.0);
             if let Some(r) = self.targets(ws).into_iter().find(|t| t.0 == h).map(|t| t.1) {
                 if let Some(w) = self.wins.get_mut(&h) {
-                    w.x.set(r.x as f32);
-                    w.y.set(r.y as f32);
-                    w.place(r);
+                    w.go(r, 0.0, now, false);
+                    w.pop.set(0.0);
+                    w.pop.go(1.0, ms, now);
                 }
             }
-        } else {
-            let park = self.park_y();
-            if let Some(w) = self.wins.get_mut(&h) {
-                w.parked = true;
-                w.y.set(park as f32);
-                w.place(Rect::new(w.cur.x, park, w.cur.w, w.cur.h));
-            }
+            self.theater.top(h);
+        } else if let Some(w) = self.wins.get_mut(&h) {
+            w.leave();
         }
         self.arrange(now);
         self.mute_hover = now + 400.0;
@@ -1061,10 +1164,32 @@ impl Wm {
     fn moved(&mut self, h: isize, now: f64) {
         let mouse_down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 };
         let Some(w) = self.wins.get_mut(&h) else { return };
-        if w.minimized || w.parked || w.park_after || self.sizing.is_some_and(|s| s.0 == h) || !w.settled(now) {
+        // While something moves, the theater decides; afterwards everybody is checked.
+        if w.minimized || w.park_after || self.sizing.is_some_and(|s| s.0 == h) || !w.settled(now) || self.theater.on() {
+            return;
+        }
+        // Positions are sent without waiting; what is read right after one may be older.
+        if now_ms() - w.sent < 150.0 && !mouse_down {
+            if !self.late.iter().any(|l| l.0 == h) {
+                self.late.push((h, now_ms() + 160.0));
+            }
             return;
         }
         let raw = window_rect(hw(h));
+        if w.parked {
+            // Some programs bring themselves back; not while their workspace is away.
+            let back = self.mons.iter().any(|m| raw.x < m.rect.x + m.rect.w && raw.x + raw.w > m.rect.x && raw.y < m.rect.y + m.rect.h && raw.y + raw.h > m.rect.y);
+            if back {
+                if now - w.fights.1 > 3000.0 {
+                    w.fights = (0, now);
+                }
+                if w.fights.0 < 6 {
+                    w.fights.0 += 1;
+                    w.cur.y = i32::MIN;
+                }
+            }
+            return;
+        }
         let style = unsafe { GetWindowLongPtrW(hw(h), GWL_STYLE) } as u32;
         let ws = w.ws;
         let caption = style & WS_CAPTION.0 == WS_CAPTION.0;
@@ -1073,6 +1198,7 @@ impl Wm {
         if covers && !caption && !ours {
             if !w.native_full {
                 w.native_full = true;
+                w.cur = raw;
                 self.changed = true;
                 log(format!("{:x} went fullscreen by itself", h));
             }
@@ -1116,9 +1242,8 @@ impl Wm {
             if w.fights.0 < 4 && !mouse_down {
                 w.fights.0 += 1;
                 w.measure();
-                let r = w.cur;
+                // The next frame sends it again.
                 w.cur = Rect::default();
-                w.place(r);
             }
         }
     }
@@ -1194,11 +1319,11 @@ impl Wm {
         match &mut self.drag {
             Some(Drag::Move { h, dx, dy, .. }) => {
                 if let Some(w) = self.wins.get_mut(h) {
-                    let r = Rect::new(x - *dx, y - *dy, w.cur.w, w.cur.h);
+                    let n = w.place();
+                    let r = Rect::new(x - *dx, y - *dy, n.w, n.h);
                     w.x.set(r.x as f32);
                     w.y.set(r.y as f32);
                     w.frect = r;
-                    w.place(r);
                 }
             }
             Some(Drag::Size { h, right, bottom, last }) => {
@@ -1246,19 +1371,31 @@ impl Wm {
         }
     }
 
+    /// Ends a slide early, with everything where it belongs.
+    fn stop_slide(&mut self, now: f64) {
+        if !self.strip.moving(now) {
+            return;
+        }
+        for gone in self.strip.clear(self.active_plain()) {
+            self.wins.values_mut().filter(|w| w.ws == gone && w.park_after).for_each(|w| w.leave());
+        }
+        self.tick(now);
+    }
+
     pub fn drag_start(&mut self, b: Btn, x: i32, y: i32, now: f64) {
         let h = self.under(x, y);
         if h == 0 || self.wins[&h].native_full {
             return;
         }
         self.focus(h);
+        self.stop_slide(now);
         let w = &self.wins[&h];
         let (ws, r, tiled) = (w.ws, w.cur, !w.floating);
         if self.spaces[ws].full.is_some() {
             self.spaces[ws].full = None;
         }
         if b == Btn::Left {
-            raise(h);
+            self.raise(h);
             if tiled {
                 self.spaces[ws].tree.remove(h);
                 // The lifted tile shrinks a little so the layout below stays visible.
@@ -1268,10 +1405,11 @@ impl Wm {
                     let n = Rect::new(x - ((x - r.x) as f32 * k) as i32, y - ((y - r.y) as f32 * k) as i32, nw, nh);
                     w.x.set(n.x as f32);
                     w.y.set(n.y as f32);
-                    w.place(n);
+                    w.gw.set(n.w as f32);
+                    w.gh.set(n.h as f32);
                 }
             }
-            let c = self.wins[&h].cur;
+            let c = self.wins[&h].place();
             self.drag = Some(Drag::Move { h, dx: x - c.x, dy: y - c.y, tiled });
             self.arrange(now);
         } else {
@@ -1338,25 +1476,48 @@ impl Win {
         Rect::new(r.x + m[0], r.y + m[1], r.w - m[0] - m[2], r.h - m[1] - m[3])
     }
     fn settled(&self, now: f64) -> bool {
-        self.x.done(now) && self.y.done(now) && self.gw.done(now) && self.gh.done(now)
+        self.x.done(now) && self.y.done(now) && self.gw.done(now) && self.gh.done(now) && self.pop.done(now)
     }
-    /// Where it should be in this frame. Both edges are rounded, so neighbours that
+    /// Where it seems to be in this frame. Both edges are rounded, so neighbours that
     /// move together keep the gap between them.
     fn at(&self, now: f64) -> Rect {
-        let (x, y) = (self.x.get(now), self.y.get(now));
+        let (mut x, mut y, mut w, mut h) = (self.x.get(now), self.y.get(now), self.gw.get(now), self.gh.get(now));
+        let p = self.pop.get(now);
+        if p < 1.0 {
+            // It opens from slightly smaller.
+            let k = 0.94 + 0.06 * p;
+            (x, y) = (x + w * (1.0 - k) / 2.0, y + h * (1.0 - k) / 2.0);
+            (w, h) = (w * k, h * k);
+        }
         let (l, t) = (x.round() as i32, y.round() as i32);
-        Rect::new(l, t, (x + self.gw.get(now)).round() as i32 - l, (y + self.gh.get(now)).round() as i32 - t)
+        Rect::new(l, t, (x + w).round() as i32 - l, (y + h).round() as i32 - t)
     }
-    fn caught_up(&self, now: f64) -> bool {
-        let r = window_rect(hw(self.h));
-        let m = self.margins;
-        now - self.asked > 60.0 || (r.w, r.h) == (self.cur.w + m[0] + m[2], self.cur.h + m[1] + m[3])
+    /// Where it belongs once nothing moves.
+    fn place(&self) -> Rect {
+        Rect::new(self.x.target().round() as i32, self.y.target().round() as i32, self.gw.target().round() as i32, self.gh.target().round() as i32)
     }
-    /// At once, ending any animation of its size.
-    fn place(&mut self, r: Rect) {
-        self.gw.set(r.w as f32);
-        self.gh.set(r.h as f32);
-        self.put(r);
+    /// The program took the place it was sent to. Its size may differ: some have a smallest one.
+    fn arrived(&self) -> bool {
+        let v = self.visual(window_rect(hw(self.h)));
+        let c = self.cur;
+        let size = (v.w - c.w).abs() <= 3 && (v.h - c.h).abs() <= 3;
+        (v.x - c.x).abs() <= 3 && (v.y - c.y).abs() <= 3 && (size || now_ms() - self.sent > 250.0)
+    }
+    /// Out of sight from now on.
+    fn leave(&mut self) {
+        self.keep_full();
+        (self.park_after, self.alone, self.parked) = (false, false, true);
+        self.pop.set(1.0);
+    }
+    fn keep_full(&mut self) {
+        if std::mem::take(&mut self.native_full) {
+            let r = self.cur;
+            self.full_rect = Some(r);
+            self.x.set(r.x as f32);
+            self.y.set(r.y as f32);
+            self.gw.set(r.w as f32);
+            self.gh.set(r.h as f32);
+        }
     }
     fn put(&mut self, r: Rect) {
         let m = self.margins;
@@ -1365,6 +1526,7 @@ impl Win {
             f |= SWP_NOSIZE | SWP_NOSENDCHANGING;
         }
         self.cur = r;
+        self.sent = now_ms();
         unsafe {
             let _ = SetWindowPos(hw(self.h), None, r.x - m[0], r.y - m[1], r.w + m[0] + m[2], r.h + m[1] + m[3], f);
         }
@@ -1373,22 +1535,14 @@ impl Win {
         if self.native_full || self.minimized {
             return;
         }
-        // Consoles wrap their lines anew at every step, so they change size once.
-        let smooth = smooth && ms > 0.0 && !self.parked && !["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"].contains(&self.class.as_str());
-        self.parked = false;
-        self.park_after = false;
-        if smooth {
-            if self.gw.done(now) && self.gh.done(now) {
-                self.gw.set(self.cur.w as f32);
-                self.gh.set(self.cur.h as f32);
-            }
-            self.gw.go_with(r.w as f32, ms, now, CALM);
-            self.gh.go_with(r.h as f32, ms, now, CALM);
-        } else if (r.w, r.h) != (self.cur.w, self.cur.h) || !self.gw.done(now) || !self.gh.done(now) {
-            let at = Rect::new(self.cur.x, self.cur.y, r.w, r.h);
-            self.place(at);
-        }
+        let r = self.full_rect.unwrap_or(r);
+        // From out of sight there is no way to show, only a place.
+        let ms = if self.parked { 0.0 } else { ms };
+        (self.parked, self.park_after, self.alone) = (false, false, false);
         self.x.go_with(r.x as f32, ms, now, CALM);
         self.y.go_with(r.y as f32, ms, now, CALM);
+        let ms = if smooth { ms } else { 0.0 };
+        self.gw.go_with(r.w as f32, ms, now, CALM);
+        self.gh.go_with(r.h as f32, ms, now, CALM);
     }
 }

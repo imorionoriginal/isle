@@ -44,12 +44,6 @@ impl Dock {
         self.l.dirty = true;
     }
     pub fn draw(&mut self, g: &Gfx, st: &St, cfg: &Config, now: f64) {
-        self.hits.clear();
-        self.zones.clear();
-        self.ani.begin(now);
-        self.ani.on = cfg.look.animations;
-        self.ani.speed = cfg.look.speed;
-        self.wake = f64::MAX;
         let (w, h) = (self.l.w, self.l.h);
         let mut pics = std::mem::take(&mut self.l.pics);
         let Some(mut s) = self.l.s.take() else { return };
@@ -61,7 +55,14 @@ impl Dock {
         self.l.dirty = self.ani.busy;
     }
 
-    fn paint(&mut self, cv: &mut Cv, pics: &mut Pics, st: &St, cfg: &Config, now: f64) {
+    /// One picture; also used by `examples/showcase.rs`.
+    pub fn paint(&mut self, cv: &mut Cv, pics: &mut Pics, st: &St, cfg: &Config, now: f64) {
+        self.hits.clear();
+        self.zones.clear();
+        self.ani.begin(now);
+        self.ani.on = cfg.look.animations;
+        self.ani.speed = cfg.look.speed;
+        self.wake = f64::MAX;
         let (width, height) = self.l.size();
         let m = self.l.mouse;
         let body_w = self.ani.to("width", self.items.len() as f32 * 48.0 + 13.0 + 40.0 + 28.0 + 16.0, 420.0);

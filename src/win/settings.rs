@@ -602,7 +602,7 @@ impl Ui {
 
     /// Every theme as a small picture of itself.
     fn gallery(&mut self, cv: &mut Cv, x: f32, used: &Theme) {
-        let n = ((self.w + 10.0) / 160.0).floor().max(1.0) as usize;
+        let n = ((self.w + 10.0) / 150.0).floor().clamp(1.0, 4.0) as usize;
         let (w, h) = ((self.w + 10.0) / n as f32 - 10.0, 92.0);
         let top = self.y;
         for i in 0..self.themes.len() {

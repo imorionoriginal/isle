@@ -635,6 +635,14 @@ impl Cv<'_> {
         let m = Matrix3x2 { M11: kx, M12: 0.0, M21: 0.0, M22: ky, M31: cx - cx * kx, M32: cy - cy * ky };
         self.with(m, f)
     }
+    /// Moves everything drawn inside, the glass too.
+    pub fn shift(&mut self, x: f32, y: f32, f: impl FnOnce(&mut Self)) {
+        let from = self.panes.len();
+        self.with(Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: x, M32: y }, f);
+        for p in &mut self.panes[from..] {
+            (p.r.x, p.r.y) = (p.r.x + x, p.r.y + y);
+        }
+    }
     pub fn rotate(&mut self, cx: f32, cy: f32, deg: f32, f: impl FnOnce(&mut Self)) {
         let (s, c) = deg.to_radians().sin_cos();
         let m = Matrix3x2 { M11: c, M12: s, M21: -s, M22: c, M31: cx - cx * c + cy * s, M32: cy - cx * s - cy * c };

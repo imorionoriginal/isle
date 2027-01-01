@@ -85,6 +85,10 @@ impl Bar {
         self.flap = now;
         self.l.dirty = true;
     }
+    /// When the owl closes its eyes next.
+    pub fn blink_at(&mut self, at: f64) {
+        self.blink = at;
+    }
     pub fn toggle_tray(&mut self, now: f64) {
         self.tray_open = !self.tray_open;
         self.tray_left = now + 1500.0;
@@ -100,12 +104,6 @@ impl Bar {
     }
 
     pub fn draw(&mut self, g: &Gfx, st: &St, cfg: &Config, now: f64) {
-        self.hits.clear();
-        self.zones.clear();
-        self.ani.begin(now);
-        self.ani.on = cfg.look.animations;
-        self.ani.speed = cfg.look.speed;
-        self.wake = f64::MAX;
         let (w, h) = (self.l.w, self.l.h);
         let width = self.l.size().0;
         let mut pics = std::mem::take(&mut self.l.pics);
@@ -124,7 +122,14 @@ impl Bar {
         -64.0 * (1.0 - CALM.at(t))
     }
 
-    fn paint(&mut self, cv: &mut Cv, pics: &mut Pics, st: &St, cfg: &Config, width: f32, now: f64) {
+    /// One picture; also used by `examples/showcase.rs`.
+    pub fn paint(&mut self, cv: &mut Cv, pics: &mut Pics, st: &St, cfg: &Config, width: f32, now: f64) {
+        self.hits.clear();
+        self.zones.clear();
+        self.ani.begin(now);
+        self.ani.on = cfg.look.animations;
+        self.ani.speed = cfg.look.speed;
+        self.wake = f64::MAX;
         let m = self.l.mouse;
         // ---- workspaces ----
         let y = 10.0 + self.drop_in(0);

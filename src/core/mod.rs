@@ -6,6 +6,7 @@ pub mod layout;
 pub mod lyrics;
 pub mod pixel;
 pub mod search;
+pub mod strip;
 pub mod sun;
 pub mod theme;
 pub mod vt;

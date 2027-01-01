@@ -1,0 +1,6 @@
+target
+dist
+# Notes of the author, not part of the program
+docs
+CLAUDE.md
+.claude

@@ -1,0 +1,8 @@
+name = "Mono"
+author = "Isle"
+background = "#0b0b0b"
+text = "#e6e6e6"
+accent = "#8c8c8c"
+light = "#d6d6d6"
+bright = "#ffffff"
+corners = 0.35

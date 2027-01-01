@@ -1,0 +1,20 @@
+//! Everything that talks to Windows.
+pub mod app;
+pub mod appwin;
+pub mod bar;
+pub mod dock;
+pub mod events;
+pub mod gfx;
+pub mod guard;
+pub mod launcher;
+pub mod live;
+pub mod overlay;
+pub mod panel;
+pub mod services;
+pub mod settings;
+pub mod shells;
+pub mod terminal;
+pub mod tray;
+pub mod ui;
+pub mod util;
+pub mod wm;

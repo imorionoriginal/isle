@@ -1,0 +1,6 @@
+* text=auto eol=lf
+# Signed files and binaries stay byte for byte as they are.
+assets/psreadline/** -text
+*.bin binary
+*.ttf binary
+*.png binary

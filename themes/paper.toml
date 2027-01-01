@@ -1,0 +1,13 @@
+name = "Paper"
+author = "Isle"
+background = "#f4f0e8"
+text = "#26232b"
+accent = "#7a5cc0"
+glass = 0.78
+
+[terminal]
+text = "#2c2933"
+colors = [
+    "#e6e0d4", "#b3343a", "#3d7a3f", "#8a6210", "#2f62b0", "#7a45a8", "#1f7a80", "#4a4652",
+    "#8d8795", "#c9424a", "#2f6b33", "#765208", "#2452a0", "#68359a", "#136a70", "#1b1820",
+]

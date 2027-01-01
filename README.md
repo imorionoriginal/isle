@@ -4,10 +4,17 @@
 
 <br>
 
-[![Stars](https://img.shields.io/github/stars/imorionoriginal/isle?style=for-the-badge&label=stars&labelColor=0a090e&color=a57cff)](https://github.com/imorionoriginal/isle/stargazers)
-![Windows 11](https://img.shields.io/badge/Windows-11-6e48b7?style=for-the-badge&labelColor=0a090e)
+[![Total downloads](https://img.shields.io/github/downloads/imorionoriginal/isle/total?style=for-the-badge&label=total%20downloads&labelColor=0a090e&color=a57cff)](https://github.com/imorionoriginal/isle/releases)
+[![Version](https://img.shields.io/github/v/release/imorionoriginal/isle?style=for-the-badge&label=version&labelColor=0a090e&color=6e48b7)](https://github.com/imorionoriginal/isle/releases/latest)
+[![Stars](https://img.shields.io/github/stars/imorionoriginal/isle?style=for-the-badge&label=stars&labelColor=0a090e&color=6e48b7)](https://github.com/imorionoriginal/isle/stargazers)
+<br>
+![Windows 11](https://img.shields.io/badge/Windows-11-50318b?style=for-the-badge&labelColor=0a090e)
 ![Written in Rust](https://img.shields.io/badge/desktop-Rust-50318b?style=for-the-badge&labelColor=0a090e&logo=rust&logoColor=white)
 [![MIT licence](https://img.shields.io/badge/licence-MIT-50318b?style=for-the-badge&labelColor=0a090e)](LICENSE)
+
+<br>
+
+<a href="https://github.com/imorionoriginal/isle/releases/latest/download/Isle.zip"><img src="media/button.png" width="340" alt="Download Isle for Windows 11"></a>
 
 <br>
 
@@ -116,12 +123,14 @@ Hold `Super` and drag with the left or right mouse button to move or resize. Eve
 
 ## Install
 
-The first ready-made download is being prepared. Until then, [build it yourself](#build-it-yourself); it takes a few minutes.
+1. [Download Isle.zip](https://github.com/imorionoriginal/isle/releases/latest/download/Isle.zip) (321 MB, most of it live wallpapers) and unpack it anywhere, for example to `C:\Isle`.
+2. Start `isle.exe`.
+3. Press `Super+F1` for the shortcuts, `Super+I` for the settings.
 
 Nothing in Windows is replaced: Explorer keeps running, only its taskbar is hidden. Settings > System > **Start with Windows** makes Isle permanent. The power menu > **Quit Isle** or `Ctrl+Super+Shift+Q` gives Windows back as it was, and if Isle ever crashes, a small helper process does the same.
 
 > [!NOTE]
-> `isle.exe` is not signed, so SmartScreen may warn on the first start. Isle also listens to the keyboard for its shortcuts, which some antivirus programs report. The whole source is here.
+> `isle.exe` is not signed, so SmartScreen may warn on the first start. Isle also listens to the keyboard for its shortcuts, which some antivirus programs report. The whole source is here, you can [build it yourself](#build-it-yourself), and each release lists its SHA-256 checksum.
 
 ## Questions
 
@@ -177,7 +186,7 @@ cd isle
 cargo build --release
 ```
 
-On Linux, `cargo xwin build --release --target x86_64-pc-windows-msvc` does the same. `cargo test --lib` runs the tests, and `cargo run --release --example preview -- <wallpaper> <folder> [theme]` draws search, the quick panel and the settings into pictures.
+On Linux, `cargo xwin build --release --target x86_64-pc-windows-msvc` does the same. `cargo test --lib` runs the tests, and `cargo run --release --example preview -- <wallpaper> <folder> [theme]` draws search, the quick panel and the settings into pictures. `cargo test --release --test switching` hurries real windows, slow ones too, over a desktop that nobody sees. The pictures on this page come from `examples/showcase.rs`.
 
 The wallpapers and the Python for `ai` are not in this repository; they come with the download.
 
